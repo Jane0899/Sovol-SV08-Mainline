@@ -152,11 +152,17 @@ class SV08Loadcell:
         # -0,16 mm; TAP_TEST bestätigt, dass das Bett wandert, nicht die
         # Probe). AUTO_Z_OFFSET stimmt nur für den Moment der Messung, ein
         # kalt gestarteter Druck wird sonst zu hoch. Warten, bis sich die
-        # Höhe um weniger als soak_rate (mm/min) ändert, höchstens
-        # soak_max_wait Sekunden (0 = aus)
+        # Höhe um weniger als soak_rate (mm/min) ändert. Gemessen wird alle
+        # soak_interval Sekunden, die Änderung als Gerade durch die Werte
+        # der letzten soak_window Sekunden: eine Einzelmessung streut um
+        # ~0,004 mm, über 15 s wäre die Grenze im Rauschen. Nach
+        # soak_max_wait Sekunden bricht der Druckstart ab (0 = nicht warten):
+        # wie lange z.B. 100 °C für ABS/ASA brauchen, ist nicht gemessen
         self.soak_rate = config.getfloat('soak_rate', .004, above=0.)
-        self.soak_interval = config.getfloat('soak_interval', 90., minval=10.)
-        self.soak_max_wait = config.getfloat('soak_max_wait', 900., minval=0.)
+        self.soak_interval = config.getfloat('soak_interval', 15., minval=0.)
+        self.soak_window = config.getfloat('soak_window', 90., minval=30.)
+        self.soak_max_wait = config.getfloat('soak_max_wait', 7200.,
+                                             minval=0.)
         # Z-Anpassung aus dem Filamentprofil (FILAMENT_Z_ADJUST), zählt beim
         # Übernehmen des Babysteps nicht mit
         self.filament_adjust = 0.
@@ -656,8 +662,11 @@ class SV08Loadcell:
         # wie AUTO_Z_OFFSET, je zweimal) und wartet, bis er sich kaum noch
         # ändert. Braucht nur grobes Z: es zählt die Differenz
         rate = gcmd.get_float('RATE', self.soak_rate, above=0.)
-        interval = gcmd.get_float('INTERVAL', self.soak_interval, minval=10.)
+        interval = gcmd.get_float('INTERVAL', self.soak_interval, minval=0.)
+        window = gcmd.get_float('WINDOW', self.soak_window, minval=30.)
         max_wait = gcmd.get_float('MAX_WAIT', self.soak_max_wait, minval=0.)
+        # TIMEOUT_OK=1: nach MAX_WAIT weitermachen statt abbrechen (Messreihen)
+        timeout_ok = gcmd.get_int('TIMEOUT_OK', 0, minval=0, maxval=1)
         if not max_wait:
             return
         if set('xyz') - set(self._homed()):
@@ -672,30 +681,53 @@ class SV08Loadcell:
             self._lift_to(self.safe_z)
             self.toolhead.wait_moves()
             return d / 2., self.reactor.monotonic()
-        start = None
-        last, t_last = measure()
-        start = t_last
+        def slope(pts):
+            # Steigung der Ausgleichsgeraden in mm/min
+            n = float(len(pts))
+            mt = sum(t for t, d in pts) / n
+            md = sum(d for t, d in pts) / n
+            return (sum((t - mt) * (d - md) for t, d in pts)
+                    / sum((t - mt) ** 2 for t, d in pts) * 60.)
+        d, t = measure()
+        start = t
+        points = [(t, d)]
+        passed = 0
         while True:
             self.gcode.run_script_from_command(
                 "M117 Bett setzt sich...\nG4 P%d" % (interval * 1000.,))
-            cur, t_cur = measure()
-            change = (cur - last) / (t_cur - t_last) * 60.
-            waited = t_cur - start
-            if abs(change) <= rate:
+            d, t = measure()
+            points.append((t, d))
+            waited = t - start
+            # Fenster: ab dem jüngsten Wert, der mindestens window zurückliegt
+            old = [i for i, p in enumerate(points) if t - p[0] >= window]
+            change = None
+            if old:
+                points = points[old[-1]:]
+                if len(points) >= 3:
+                    change = slope(points)
+            # Zwei bestandene Prüfungen in Folge: bei so vielen Prüfungen
+            # unterschreitet sonst leicht ein zufällig günstiger Wert die
+            # Grenze
+            passed = (passed + 1 if change is not None
+                      and abs(change) <= rate else 0)
+            if passed >= 2:
                 gcmd.respond_info(
                     "BED_SOAK_WAIT: Bett stabil nach %.0f s (%+.4f mm/min,"
                     " Grenze %.4f)" % (waited, change, rate))
                 return
+            info = ("%+.4f mm/min" % (change,) if change is not None
+                    else "sammle Messwerte")
             if waited >= max_wait:
-                gcmd.respond_info(
-                    "BED_SOAK_WAIT: nach %.0f s noch %+.4f mm/min (Grenze"
-                    " %.4f) - weiter, die erste Lage kann etwas zu hoch"
-                    " werden" % (waited, change, rate))
-                return
-            gcmd.respond_info("BED_SOAK_WAIT: Bett/Zelle %.4f -> %.4f mm,"
-                              " %+.4f mm/min nach %.0f s - warte weiter"
-                              % (last, cur, change, waited))
-            last, t_last = cur, t_cur
+                msg = ("BED_SOAK_WAIT: Bett nach %.0f s nicht stabil (%s,"
+                       " Grenze %.4f)" % (waited, info, rate))
+                if timeout_ok:
+                    gcmd.respond_info(msg + " - weiter")
+                    return
+                raise gcmd.error(msg + " - Abbruch. Länger warten:"
+                                 " soak_max_wait, überspringen: START_PRINT"
+                                 " SOAK=0")
+            gcmd.respond_info("BED_SOAK_WAIT: Bett/Zelle %.4f mm, %s nach"
+                              " %.0f s - warte weiter" % (d, info, waited))
     def cmd_AUTO_Z_OFFSET_SAVE_CORRECTION(self, gcmd):
         # Nur der Babystep zählt (homing_origin), nicht die G-Code-Höhe -
         # sonst wäre der Befehl nach einem Druck (Kopf z.B. auf Z25)

@@ -733,16 +733,22 @@ class SV08Loadcell:
         # sonst wäre der Befehl nach einem Druck (Kopf z.B. auf Z25)
         # unbrauchbar
         if self.last_offset is None:
-            raise gcmd.error("AUTO_Z_OFFSET_SAVE_CORRECTION: erst"
-                             " AUTO_Z_OFFSET ausführen (seit dem letzten"
-                             " Neustart)")
+            raise gcmd.error("AUTO_Z_OFFSET_SAVE_CORRECTION: run AUTO_Z_OFFSET"
+                             " first (since the last restart)")
         gcode_move = self.printer.lookup_object('gcode_move')
         origin_z = gcode_move.get_status(
             self.reactor.monotonic())['homing_origin'].z
-        # Was das Filamentprofil per FILAMENT_Z_ADJUST verstellt hat, ist kein
-        # Babystep
+        # What the filament profile set via FILAMENT_Z_ADJUST is not a
+        # babystep
         delta = origin_z - self.last_offset - self.filament_adjust
         old = self.z_correction
+        if abs(delta) < .0005:
+            # Nothing changed: do not schedule a SAVE_CONFIG (it restarts
+            # Klipper after the print)
+            gcmd.respond_info(
+                "AUTO_Z_OFFSET: no babystep since the last measurement,"
+                " correction stays at %.4f. Nothing to save." % (old,))
+            return
         self.z_correction = old - delta
         self.last_offset = origin_z - self.filament_adjust
         configfile = self.printer.lookup_object('configfile')
@@ -751,15 +757,15 @@ class SV08Loadcell:
             self.reactor.monotonic())
         if stats['state'] in ('printing', 'paused'):
             gcmd.respond_info(
-                "AUTO_Z_OFFSET: Babystep %+.4f -> Korrektur %.4f -> %.4f."
-                " Wird nach dem Druck gespeichert." % (delta, old,
-                                                      self.z_correction))
+                "AUTO_Z_OFFSET: babystep %+.4f -> correction %.4f -> %.4f."
+                " Will be saved after the print." % (delta, old,
+                                                     self.z_correction))
             self.gcode.run_script_from_command("SAVE_CONFIG_AFTER_PRINT")
         else:
             gcmd.respond_info(
-                "AUTO_Z_OFFSET: Babystep %+.4f -> Korrektur %.4f -> %.4f. Mit"
-                " SAVE_CONFIG dauerhaft speichern." % (delta, old,
-                                                      self.z_correction))
+                "AUTO_Z_OFFSET: babystep %+.4f -> correction %.4f -> %.4f."
+                " Use SAVE_CONFIG to keep it." % (delta, old,
+                                                  self.z_correction))
     def cmd_FILAMENT_Z_ADJUST(self, gcmd):
         # Für den Filament-Start-G-Code im Slicer statt SET_GCODE_OFFSET
         # Z_ADJUST: absolut, wiederholbar, und AUTO_Z_OFFSET_SAVE_CORRECTION

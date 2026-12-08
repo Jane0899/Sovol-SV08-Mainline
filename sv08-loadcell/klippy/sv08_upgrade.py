@@ -1,15 +1,16 @@
-# UPGRADE_CONFIG: Config-Upgrade nach einem Update aus dem Klipper-Terminal
+# UPGRADE_CONFIG: config upgrade after an update, from the Klipper console
 #
-# Ein Update im Mainsail-Update-Tab holt nur den neuen Stand (git pull) und
-# startet Klipper neu - das reicht für Makros und Python-Code. Braucht ein
-# Update mehr (Einträge in moonraker.conf oder printer.cfg, Systemdateien),
-# erhöht es sv08-loadcell/config-version. Klipper meldet dann beim Start,
-# dass UPGRADE_CONFIG nötig ist. Der Befehl führt install.sh --upgrade im
-# Hintergrund aus (Ausgabe hier im Terminal und in logs/sv08-upgrade.log)
-# und startet danach Moonraker (falls geändert) und Klipper neu.
+# An update in Mainsail's update tab only fetches the new state (git pull)
+# and restarts Klipper - enough for macros and Python code. If an update
+# needs more (entries in moonraker.conf or printer.cfg, system files), it
+# bumps sv08-loadcell/config-version. Klipper then reports at startup that
+# UPGRADE_CONFIG is needed (Mainsail notification bell + red console line).
+# The command runs install.sh --upgrade in the background (output in the
+# console and in logs/sv08-upgrade.log), then restarts Moonraker (if
+# changed) and Klipper.
 #
-# Abschnitt [sv08_upgrade] in sv08-loadcell.cfg. Den Symlink nach
-# klippy/extras legt sv08_loadcell.py an (auch nach einem Update).
+# Section [sv08_upgrade] in sv08-loadcell.cfg. The symlink into
+# klippy/extras is created by sv08_loadcell.py (also after an update).
 #
 # Copyright (C) 2026  Jane0899
 #
@@ -51,15 +52,28 @@ class SV08Upgrade:
         self.mr_hash = None
         self.gcode.register_command(
             'UPGRADE_CONFIG', self.cmd_UPGRADE_CONFIG,
-            desc="sv08-loadcell: Config nach einem Update anpassen"
-                 " (install.sh --upgrade), danach Neustart")
+            desc="sv08-loadcell: adapt the config after an update"
+                 " (install.sh --upgrade), then restart")
         self.printer.register_event_handler("klippy:ready", self._ready)
     def required(self):
         return read_int(os.path.join(self.lc_dir, 'config-version'))
     def installed(self):
         return read_int(self.installed_file)
+    def _upgrade_msg(self):
+        return ("sv08-loadcell: config upgrade needed (config is at version"
+                " %d, the update needs %d) - enter UPGRADE_CONFIG in the"
+                " console" % (self.installed(), self.required()))
     def _ready(self):
-        # kurz warten, damit Mainsail nach dem Neustart wieder verbunden ist
+        # A console line is easy to miss (Mainsail shows no popup on the
+        # dashboard, and none at all if it was opened later). A runtime
+        # warning lands in Mainsail's notification bell and stays there
+        # until Klipper restarts after UPGRADE_CONFIG.
+        if self.installed() < self.required():
+            pconfig = self.printer.lookup_object('configfile')
+            warn = getattr(pconfig, 'runtime_warning', None)
+            if warn is not None:
+                warn(self._upgrade_msg())
+        # wait briefly so Mainsail has reconnected after the restart
         self.reactor.register_timer(self._report,
                                     self.reactor.monotonic() + 3.)
     def _report(self, eventtime):
@@ -68,22 +82,19 @@ class SV08Upgrade:
                 os.remove(self.done_file)
             except OSError:
                 pass
-            self.gcode.respond_info("UPGRADE_CONFIG: fertig, Config auf"
-                                    " Stand %d" % (self.installed(),))
+            self.gcode.respond_info("UPGRADE_CONFIG: done, config is now at"
+                                    " version %d" % (self.installed(),))
         if self.installed() < self.required():
-            self.gcode.respond_raw(
-                "!! sv08-loadcell: Config-Upgrade nötig (Stand %d, Update"
-                " braucht %d) - im Terminal UPGRADE_CONFIG eingeben"
-                % (self.installed(), self.required()))
+            self.gcode.respond_raw("!! " + self._upgrade_msg())
         return self.reactor.NEVER
     def cmd_UPGRADE_CONFIG(self, gcmd):
         sr = self.printer.lookup_object('service_restart', None)
         if sr is None:
-            raise gcmd.error("UPGRADE_CONFIG braucht [service_restart]")
+            raise gcmd.error("UPGRADE_CONFIG needs [service_restart]")
         if sr.printing():
-            raise gcmd.error("UPGRADE_CONFIG: nicht während eines Drucks")
+            raise gcmd.error("UPGRADE_CONFIG: not while printing")
         if self.proc is not None:
-            raise gcmd.error("UPGRADE_CONFIG läuft schon")
+            raise gcmd.error("UPGRADE_CONFIG is already running")
         self.mr_hash = file_hash(os.path.join(self.cfg_dir, 'moonraker.conf'))
         env = dict(os.environ, SV08_NO_RESTART='1')
         log = open(self.log_file, 'w')
@@ -97,11 +108,11 @@ class SV08Upgrade:
         finally:
             log.close()
         self.log_pos = 0
-        gcmd.respond_info("UPGRADE_CONFIG: install.sh --upgrade läuft"
-                          " (Protokoll: logs/sv08-upgrade.log)")
+        gcmd.respond_info("UPGRADE_CONFIG: install.sh --upgrade running"
+                          " (log: logs/sv08-upgrade.log)")
         self.reactor.register_timer(self._poll, self.reactor.NOW)
     def _relay(self):
-        # neue Zeilen aus dem Protokoll ins Terminal
+        # new lines from the log into the console
         try:
             with open(self.log_file, 'rb') as f:
                 f.seek(self.log_pos)
@@ -123,8 +134,8 @@ class SV08Upgrade:
         self._relay()
         if rc:
             self.gcode.respond_raw(
-                "!! UPGRADE_CONFIG fehlgeschlagen (Code %d) - nichts neu"
-                " gestartet, Details in logs/sv08-upgrade.log" % (rc,))
+                "!! UPGRADE_CONFIG failed (code %d) - nothing restarted,"
+                " details in logs/sv08-upgrade.log" % (rc,))
             return self.reactor.NEVER
         services = ['klipper']
         if file_hash(os.path.join(self.cfg_dir, 'moonraker.conf')) \
@@ -134,8 +145,8 @@ class SV08Upgrade:
             open(self.done_file, 'w').close()
         except OSError:
             logging.exception("sv08_upgrade: %s", self.done_file)
-        self.gcode.respond_info("UPGRADE_CONFIG: starte %s neu"
-                                % (" und ".join(services),))
+        self.gcode.respond_info("UPGRADE_CONFIG: restarting %s"
+                                % (" and ".join(services),))
         self.printer.lookup_object('service_restart').restart(*services)
         return self.reactor.NEVER
 

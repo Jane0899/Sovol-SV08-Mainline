@@ -241,18 +241,30 @@ fi
 # Filamentsensor: Meldungen bei Runout/Einlegen (auch für bestehende printer.cfg)
 echo "   Filamentsensor: $($TOOL sensor-hooks "$CFG_DIR/printer.cfg")"
 
-say "Timelapse prüfen"
+say "Checking timelapse"
 if [ ! -d "$HOME/moonraker-timelapse" ]; then
     git clone https://github.com/mainsail-crew/moonraker-timelapse.git "$HOME/moonraker-timelapse"
     make -C "$HOME/moonraker-timelapse" install
 fi
 if [ ! -s "$CFG_DIR/timelapse.cfg" ]; then
-    # leere Datei (kommt vor) -> Makros fehlen, Moonraker meldet Unknown command
+    # empty file (happens) -> macros missing, Moonraker reports Unknown command
     rm -f "$CFG_DIR/timelapse.cfg"
     ln -sfn "$HOME/moonraker-timelapse/klipper_macro/timelapse.cfg" "$CFG_DIR/timelapse.cfg"
 fi
-# Ohne [timelapse] lädt Moonraker die Komponente nicht
+# Without [timelapse] Moonraker does not load the component
 $TOOL moonraker-timelapse "$CFG_DIR/moonraker.conf" | sed 's/^/   /'
+
+# Obico (only if installed): the Sovol factory image ships an empty
+# moonraker_obico_macros.cfg instead of the symlink, so OBICO_LINK_STATUS,
+# _OBICO_RELINK and _OBICO_LAYER_CHANGE are missing. Obico's own
+# ensure_include_cfgs.sh only creates the link if the file does not exist.
+OBICO_MACROS="$HOME/moonraker-obico/include_cfgs/moonraker_obico_macros.cfg"
+if [ -f "$OBICO_MACROS" ] && [ ! -s "$CFG_DIR/moonraker_obico_macros.cfg" ]; then
+    say "Linking Obico macros"
+    rm -f "$CFG_DIR/moonraker_obico_macros.cfg"
+    ln -sfn "$OBICO_MACROS" "$CFG_DIR/moonraker_obico_macros.cfg"
+    echo "   moonraker_obico_macros.cfg -> $OBICO_MACROS"
+fi
 
 say "Numpy für Input Shaper prüfen"
 if "$HOME/klippy-env/bin/python" -c "import numpy" 2>/dev/null; then

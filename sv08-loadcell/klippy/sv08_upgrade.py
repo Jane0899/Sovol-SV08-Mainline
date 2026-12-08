@@ -52,7 +52,7 @@ class SV08Upgrade:
         self.mr_hash = None
         self.gcode.register_command(
             'UPGRADE_CONFIG', self.cmd_UPGRADE_CONFIG,
-            desc="sv08-loadcell: adapt the config after an update"
+            desc="SV08: adapt the config after an update"
                  " (install.sh --upgrade), then restart")
         self.printer.register_event_handler("klippy:ready", self._ready)
     def required(self):
@@ -60,7 +60,7 @@ class SV08Upgrade:
     def installed(self):
         return read_int(self.installed_file)
     def _upgrade_msg(self):
-        return ("sv08-loadcell: config upgrade needed (config is at version"
+        return ("SV08 config upgrade needed (config is at version"
                 " %d, the update needs %d) - enter UPGRADE_CONFIG in the"
                 " console" % (self.installed(), self.required()))
     def _ready(self):

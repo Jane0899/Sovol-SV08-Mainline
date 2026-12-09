@@ -266,6 +266,32 @@ if [ -f "$OBICO_MACROS" ] && [ ! -s "$CFG_DIR/moonraker_obico_macros.cfg" ]; the
     echo "   moonraker_obico_macros.cfg -> $OBICO_MACROS"
 fi
 
+# KlipperScreen needs an HDMI screen; the SV08 display is serial. Without a
+# connected screen Xorg fails ("no screens found") and systemd restarts it
+# every 15 s - constant CPU/eMMC load and a journal flood. Disable it only
+# if no display connector reports "connected" (re-enable after plugging in
+# a screen: sudo systemctl enable --now KlipperScreen).
+if systemctl is-enabled --quiet KlipperScreen 2>/dev/null \
+        && ! grep -qx connected /sys/class/drm/*/status 2>/dev/null; then
+    say "Disabling KlipperScreen (no HDMI screen connected)"
+    if can_sudo "disable KlipperScreen"; then
+        sudo systemctl disable --now KlipperScreen
+        echo "   disabled"
+    fi
+fi
+
+# Sovol factory leftover: root cron job querying ifconfig.me every minute and
+# writing the public IP to gcodes/USB/.ip.txt. Not needed, remove it.
+root_cron="$(sudo -n crontab -l 2>/dev/null || true)"
+if [[ "$root_cron" == *ifconfig.me* ]]; then
+    say "Removing Sovol IP cron job"
+    if can_sudo "remove the Sovol IP cron job"; then
+        printf '%s\n' "$root_cron" | { grep -v 'ifconfig\.me' || true; } \
+            | sudo crontab -
+        echo "   removed"
+    fi
+fi
+
 say "Numpy für Input Shaper prüfen"
 if "$HOME/klippy-env/bin/python" -c "import numpy" 2>/dev/null; then
     echo "   vorhanden"

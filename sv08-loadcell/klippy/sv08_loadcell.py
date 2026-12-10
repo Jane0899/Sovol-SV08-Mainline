@@ -197,6 +197,9 @@ class SV08Loadcell:
                 ('PROBE_OVERTRAVEL',
                  "Nachlauf der induktiven Probe nach dem Auslösen messen"),
                 ('RETRACT_TIME', "Dauer einer Z-Fahrt berechnen"),
+                ('_CLEAN_MOVE',
+                 "Move in machine coordinates (no bed mesh, no gcode"
+                 " offset): X= Y= Z= F=mm/min"),
                 ('CALIBRATE_SV08',
                  "Kalibrierungs-Assistent (Mainsail-Dialoge)")]:
             self.gcode.register_command(cmd, getattr(self, 'cmd_' + cmd),
@@ -617,6 +620,16 @@ class SV08Loadcell:
                     "LOADCELL_HOME ROUGH=1")
         finally:
             self.cleaning = False
+    def cmd__CLEAN_MOVE(self, gcmd):
+        # Wipe moves at the cleaning station: in machine coordinates, so the
+        # depth in the pad depends only on the Z homing. With G1 the bed mesh
+        # (clamped to its nearest edge point, the station is outside it) and
+        # the gcode offset shifted the depth from print to print
+        if 'z' not in self._homed():
+            raise gcmd.error("_CLEAN_MOVE: home Z first")
+        coord = [gcmd.get_float(a, None) for a in 'XYZ']
+        speed = gcmd.get_float('F', 1200., above=0.) / 60.
+        self.toolhead.manual_move(coord, speed)
     # Automatischer Z-Offset
     def cmd_AUTO_Z_OFFSET(self, gcmd):
         homed = self._homed()
